@@ -9,6 +9,7 @@ type PresentationOnlySettingKey =
 	| "duplicateKeepMode"
 	| "ignoredIssueFingerprints"
 	| "reportFolderPath"
+	| "exportAfterScan"
 	| "automaticScanIntervalHours"
 	| "automaticScanNetworkChecks";
 // Legacy folder settings are represented by their effective exclusion rules.

@@ -94,6 +94,7 @@ describe("createScanProfile", () => {
 		changed.enableFixActions = !changed.enableFixActions;
 		changed.duplicateKeepMode = "automatic";
 		changed.reportFolderPath = "Reports";
+		changed.exportAfterScan = true;
 		changed.ignoredIssueFingerprints = ["existing-issue"];
 
 		expect(await createScanProfile(changed)).toBe(baseline);

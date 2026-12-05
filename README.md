@@ -132,12 +132,20 @@ The core workflow is: run a scan, review new findings, then fix or ignore each o
    complete in-vault report would exceed 1 MiB, choose a compact summary,
    explicitly export the complete report anyway, or cancel.
 
+To save a report after each successful manual scan, turn on **Export after
+scan** under **Settings → Vault Inspector → Export**. Reports go to **Report
+folder**, which also sets the destination for the **Export report** command.
+Automatic exports save a compact summary when the full report exceeds 1 MiB.
+Startup scans and rescans triggered by finding actions skip automatic export.
+To keep reports out of future findings, add their folder under **Scan
+exclusions**.
+
 Scan results are selectable for copying. Duplicate file results show each file
 separately, tag results show `#tag` chips, and exported Markdown reports include
 scanner-specific detail fields.
 
 Plugin exports measure the complete Markdown output before writing into the
-vault. Reports larger than 1 MiB require an explicit choice because large
+vault. Manual exports larger than 1 MiB require an explicit choice because large
 Markdown files may make Obsidian unresponsive while indexing. Summary exports
 keep scan totals and per-scanner counts but omit per-finding details. This
 in-vault protection does not change CLI Markdown output.
@@ -196,7 +204,8 @@ Obsidian's trash; it never permanently deletes them.
 | Low usage tag threshold | 2 | Tags below this count are flagged |
 | Scan exclusions | (none) | Folder or tag rules applied to all or selected scanners |
 | Ignored properties | (none) | Frontmatter properties excluded from type checks |
-| Report folder | Vault Inspector Reports | Folder for exported Markdown reports |
+| Report folder | Vault Inspector Reports | Destination for Markdown report exports |
+| Export after scan | Off | Save a Markdown report after each successful manual scan |
 
 Automatic scans and network access are disabled by default: scans run only when
 you start them, and the External Links scanner is opt-in. If a fix reports that
