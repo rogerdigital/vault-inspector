@@ -26,6 +26,7 @@ export type InspectorSettings = {
 	automaticScanIntervalHours: number;
 	/** Whether automatic scans may include the external-link scanner. */
 	automaticScanNetworkChecks: boolean;
+	exportAfterScan: boolean;
 	reportFolderPath: string;
 };
 
@@ -59,5 +60,6 @@ export const DEFAULT_SETTINGS: InspectorSettings = {
 	ignoredProperties: [],
 	automaticScanIntervalHours: 0,
 	automaticScanNetworkChecks: false,
+	exportAfterScan: false,
 	reportFolderPath: "Vault Inspector Reports",
 };

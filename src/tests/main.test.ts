@@ -1,3 +1,7 @@
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import VaultInspectorPlugin, { migrateExcalidrawFrontmatterKey } from "../main";
 import { DEFAULT_SETTINGS } from "../settings/settings";
@@ -130,6 +134,120 @@ describe("VaultInspectorPlugin", () => {
 		expect((view as any).model.isScanning).toBe(false);
 		expect((view as any).model.selectedFingerprints).toEqual(new Set());
 		expect((view as any).model.ignoredSelectedFingerprints).toEqual(new Set());
+	});
+
+	it("leaves the report folder empty for existing users until they export", async () => {
+		const { plugin, run, vault } = makeManualScanExportSubject(makeScanResult([]), {
+			reportFolderPath: "Custom reports",
+		});
+
+		await plugin.loadSettings();
+		await (plugin as any).runScan();
+
+		expect(run).toHaveBeenCalledOnce();
+		expect(vault.create).not.toHaveBeenCalled();
+	});
+
+	it("exports a separate Markdown report for each successful manual scan when enabled", async () => {
+		const firstResult = makeScanResult([makeLifecycleIssue("first-missing-target")]);
+		const secondResult = makeScanResult([makeLifecycleIssue("second-missing-target")]);
+		const { plugin, run, vault } = makeManualScanExportSubject(firstResult, {
+			reportFolderPath: "Exports/Inspector",
+			exportAfterScan: true,
+		});
+		run.mockResolvedValueOnce(firstResult).mockResolvedValueOnce(secondResult);
+		const root = await mkdtemp(join(tmpdir(), "vault-inspector-export-"));
+		const files = join(root, "Exports/Inspector");
+		vault.getAbstractFileByPath.mockImplementation((path: string) =>
+			existsSync(join(root, path)) ? { path } : null);
+		vault.createFolder.mockImplementation((path: string) =>
+			mkdir(join(root, path), { recursive: true }).then(() => undefined));
+		vault.create.mockImplementation((path: string, content: string) =>
+			writeFile(join(root, path), content, { flag: "wx" }));
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(new Date("2026-12-05T01:02:03Z"));
+
+		try {
+			await plugin.onload();
+			const command = vi.mocked(plugin.addCommand).mock.calls
+				.map(([entry]) => entry)
+				.find((entry) => entry.id === "run-scan");
+			expect(command?.callback).toBeTypeOf("function");
+			await Promise.all([command?.callback?.(), command?.callback?.()]);
+
+			expect(run).toHaveBeenCalledTimes(2);
+			expect(vault.create).toHaveBeenCalledTimes(2);
+			const reports = await readdir(files);
+			expect(reports).toHaveLength(2);
+			const contents = await Promise.all(reports.map((report) =>
+				readFile(join(files, report), "utf8")));
+			expect(contents).toEqual(expect.arrayContaining([
+				expect.stringContaining("first-missing-target"),
+				expect.stringContaining("second-missing-target"),
+			]));
+			expect(vault.createFolder).toHaveBeenCalledExactlyOnceWith("Exports/Inspector");
+		} finally {
+			vi.useRealTimers();
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
+	it("automatically exports a summary when the full result exceeds the in-vault limit", async () => {
+		const { plugin, vault } = makeManualScanExportSubject(makeLargeExportResult(), {
+			exportAfterScan: true,
+		});
+
+		await plugin.loadSettings();
+		await (plugin as any).runScan();
+
+		expect(showLargeReportWarningModalMock).not.toHaveBeenCalled();
+		expect(vault.create).toHaveBeenCalledExactlyOnceWith(
+			expect.stringMatching(/Vault Inspector Summary .+\.md$/),
+			expect.stringContaining("# Vault Inspector Summary"),
+		);
+		expect(getUtf8ByteLength(vault.create.mock.calls[0][1]))
+			.toBeLessThan(MAX_SAFE_VAULT_REPORT_BYTES);
+	});
+
+	it("keeps startup and finding-action scans read-only when automatic export is enabled", async () => {
+		const issue = makeLifecycleIssue("missing");
+		const { plugin, vault, view } = makeManualScanExportSubject(makeScanResult([issue]), {
+			automaticScanIntervalHours: 1,
+			exportAfterScan: true,
+		});
+
+		await plugin.onload();
+		await vi.waitFor(() => expect(plugin.scanHistory).toHaveLength(1));
+		expect(plugin.scanHistory[0].trigger).toBe("automatic");
+		expect(vault.create).not.toHaveBeenCalled();
+
+		await (plugin as any).runScan();
+		const callbacks = view.setCallbacks.mock.lastCall?.[0];
+		await callbacks.onIgnoreIssue(issue);
+		expect(plugin.scanHistory).toHaveLength(3);
+		expect(vault.create).toHaveBeenCalledOnce();
+	});
+
+	it("skips failed scans and preserves successful results when automatic export fails", async () => {
+		const result = makeScanResult([]);
+		const { plugin, run, vault, view } = makeManualScanExportSubject(result, {
+			exportAfterScan: true,
+		});
+		run.mockRejectedValueOnce(new Error("scan unavailable"));
+		vault.create.mockRejectedValueOnce(new Error("destination unavailable"));
+		await plugin.loadSettings();
+
+		await (plugin as any).runScan();
+		expect(vault.create).not.toHaveBeenCalled();
+		await (plugin as any).runScan();
+		expect(view.setResult).toHaveBeenCalledOnce();
+		expect(plugin.scanHistory).toHaveLength(1);
+		expect(noticeMessages).toContain("Report export failed: destination unavailable");
+
+		await (plugin as any).runScan();
+		expect(plugin.scanHistory).toHaveLength(2);
+		expect(vault.create).toHaveBeenCalledTimes(2);
+		expect(noticeMessages.at(-1)).toMatch(/^Report exported to /);
 	});
 
 	it("accepts and persists a first completed scan without lifecycle statuses", async () => {
@@ -1631,7 +1749,8 @@ function makeLargeExportResult(): ScanResult {
 function makeExportSubject(result: ScanResult | null) {
 	const plugin = new VaultInspectorPlugin({} as any, {} as any);
 	plugin.settings = structuredClone(DEFAULT_SETTINGS);
-	const getAbstractFileByPath = vi.fn().mockReturnValue({ path: plugin.settings.reportFolderPath });
+	const getAbstractFileByPath = vi.fn((path: string) =>
+		path === plugin.settings.reportFolderPath ? { path } : null);
 	const createFolder = vi.fn<(path: string) => Promise<void>>().mockResolvedValue(undefined);
 	const create = vi.fn<(path: string, content: string) => Promise<void>>()
 		.mockResolvedValue(undefined);
@@ -1692,6 +1811,26 @@ function makeScanSubject(result: ScanResult) {
 		setResult: vi.fn(),
 	};
 	return { plugin, run, saveData, view };
+}
+
+function makeManualScanExportSubject(result: ScanResult, settings: Record<string, unknown>) {
+	const subject = makeScanSubject(result);
+	subject.plugin.scanRunner.register = vi.fn();
+	const vault = {
+		getAbstractFileByPath: vi.fn((_path: string): { path: string } | null => null),
+		createFolder: vi.fn(async (_path: string) => {}),
+		create: vi.fn(async (_path: string, _content: string) => {}),
+	};
+	(subject.plugin as any).app = {
+		vault,
+		workspace: {
+			getLeavesOfType: () => [{ view: subject.view }],
+			onLayoutReady: (callback: () => void) => callback(),
+			revealLeaf: vi.fn(),
+		},
+	};
+	subject.plugin.loadData = vi.fn().mockResolvedValue({ settings });
+	return { ...subject, vault };
 }
 
 function makeContextualSubject() {

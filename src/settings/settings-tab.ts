@@ -317,7 +317,7 @@ export class InspectorSettingTab extends PluginSettingTab {
 				items: [
 					{
 						name: "Report folder",
-						desc: "Folder for exported Markdown reports.",
+						desc: "Destination for Markdown reports saved by the export report command or by automatic export.",
 						render: (setting) => {
 							setting.addText((text) =>
 								text.setValue(this.plugin.settings.reportFolderPath)
@@ -325,6 +325,19 @@ export class InspectorSettingTab extends PluginSettingTab {
 									.onChange(async (value) => {
 										this.plugin.settings.reportFolderPath =
 											value.trim() || "Inspector reports";
+										await this.plugin.saveSettings();
+									}),
+							);
+						},
+					},
+					{
+						name: "Export after scan",
+						desc: "Save a Markdown report after each successful manual scan. Reports over 1 MiB are saved as summaries.",
+						render: (setting) => {
+							setting.addToggle((toggle) =>
+								toggle.setValue(this.plugin.settings.exportAfterScan)
+									.onChange(async (value) => {
+										this.plugin.settings.exportAfterScan = value;
 										await this.plugin.saveSettings();
 									}),
 							);

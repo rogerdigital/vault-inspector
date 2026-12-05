@@ -34,7 +34,7 @@ import {
 	createStartupScanScheduler,
 	type StartupScanScheduler,
 } from "./scanner/scan-scheduler";
-import { SCANNER_LABELS } from "./scanner/Issue";
+import { SCANNER_LABELS, type ScanResult } from "./scanner/Issue";
 import { openPluginSettings } from "./utils/open-plugin-settings";
 
 export default class VaultInspectorPlugin extends Plugin {
@@ -381,7 +381,10 @@ export default class VaultInspectorPlugin extends Plugin {
 	private scanAndRender(view: InspectorView): Promise<void> {
 		return this.enqueueOperation(async () => {
 			view.setOperationOutcomes([]);
-			await this.performScanAndRender(view);
+			const result = await this.performScanAndRender(view);
+			if (result && this.settings.exportAfterScan) {
+				await this.exportScanResult(result, true);
+			}
 		});
 	}
 
@@ -417,6 +420,7 @@ export default class VaultInspectorPlugin extends Plugin {
 				`Scan completed, but the comparison snapshot could not be saved: ${outcome.persistWarning}`,
 			);
 		}
+		return outcome.result;
 	}
 
 	private scanDeps(): ScanDeps {
@@ -455,19 +459,22 @@ export default class VaultInspectorPlugin extends Plugin {
 	private async exportReport() {
 		const leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_INSPECTOR);
 		const view = leaves[0]?.view as unknown as InspectorView | undefined;
-		if (!view || !view.hasResult()) {
+		const result = view?.getResult();
+		if (!result) {
 			new Notice("Run a scan first before exporting.");
 			return;
 		}
+		await this.exportScanResult(result);
+	}
 
+	private async exportScanResult(result: ScanResult, automatic = false) {
 		try {
-			const result = view.getResult()!;
 			const fullReport = generateMarkdownReport(result);
 			const preflight = getReportExportPreflight(fullReport);
 			let report = fullReport;
 			let exportKind = "Report";
 			if (preflight.requiresConfirmation) {
-				const decision = await showLargeReportWarningModal(this.app, {
+				const decision = automatic ? "summary" : await showLargeReportWarningModal(this.app, {
 					reportBytes: preflight.byteLength,
 					thresholdBytes: MAX_SAFE_VAULT_REPORT_BYTES,
 					findingCount: result.issues.length,
@@ -479,18 +486,33 @@ export default class VaultInspectorPlugin extends Plugin {
 				}
 			}
 
-			const folder = this.settings.reportFolderPath;
-			const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-			const filename = `Vault Inspector ${exportKind} ${timestamp}.md`;
-			const filepath = `${folder}/${filename}`;
-			if (!this.app.vault.getAbstractFileByPath(folder)) {
-				await this.app.vault.createFolder(folder);
+			const write = () => this.writeReport(report, exportKind);
+			if (automatic) {
+				// The scan already holds the operation queue.
+				await write();
+			} else {
+				await this.enqueueOperation(write);
 			}
-			await this.app.vault.create(filepath, report);
-			new Notice(`${exportKind} exported to ${filepath}`);
 		} catch (error) {
 			new Notice(`Report export failed: ${errorMessage(error)}`);
 		}
+	}
+
+	private async writeReport(report: string, kind: string) {
+		const { vault } = this.app;
+		const folder = this.settings.reportFolderPath;
+		if (!vault.getAbstractFileByPath(folder)) {
+			await vault.createFolder(folder);
+		}
+
+		const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+		const pathWithoutExtension = `${folder}/Vault Inspector ${kind} ${timestamp}`;
+		let filepath = `${pathWithoutExtension}.md`;
+		for (let suffix = 2; vault.getAbstractFileByPath(filepath); suffix++) {
+			filepath = `${pathWithoutExtension} (${suffix}).md`;
+		}
+		await vault.create(filepath, report);
+		new Notice(`${kind} exported to ${filepath}`);
 	}
 }
 

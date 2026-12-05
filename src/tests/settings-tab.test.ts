@@ -50,6 +50,7 @@ describe("InspectorSettingTab", () => {
 			"Ignored frontmatter properties (comma-separated)",
 		]);
 		expect(namesByHeading.get("Scan exclusions")).toEqual(["Exclusion rules"]);
+		expect(namesByHeading.get("Export")).toEqual(["Report folder", "Export after scan"]);
 		expect(namesByHeading.get("Automatic scanning")).toEqual([
 			"Automatic scan interval (hours)",
 			"Automatic scan network checks",
